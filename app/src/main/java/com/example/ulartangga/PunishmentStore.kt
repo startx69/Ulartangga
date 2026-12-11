@@ -1,51 +1,78 @@
 package com.example.ulartangga
 
+import android.app.AlertDialog
 import android.content.Context
+import android.text.InputType
+import android.widget.EditText
+import android.widget.FrameLayout
 
-/**
- * Menyimpan teks hukuman untuk tiap kotak (1..100) di SharedPreferences,
- * sehingga tetap ada setelah aplikasi ditutup dan tidak butuh internet.
- */
+/** Menyimpan teks hukuman per kotak (1..100) di penyimpanan lokal perangkat. */
 class PunishmentStore(context: Context) {
 
-    private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext
+        .getSharedPreferences("hukuman_kotak", Context.MODE_PRIVATE)
 
-    /** Teks hukuman untuk [square], atau string kosong jika belum diisi. */
-    fun get(square: Int): String = prefs.getString(key(square), "") ?: ""
+    fun get(cell: Int): String = prefs.getString("c$cell", "") ?: ""
 
-    /** Menyimpan [text] untuk [square]. Teks kosong menghapus hukumannya. */
-    fun set(square: Int, text: String) {
-        val clean = text.trim()
-        prefs.edit().apply {
-            if (clean.isEmpty()) remove(key(square)) else putString(key(square), clean)
-        }.apply()
+    fun set(cell: Int, text: String) {
+        if (BoardConfig.isLocked(cell)) return // kotak ular/tangga tidak boleh punya hukuman
+        prefs.edit().putString("c$cell", text.trim()).apply()
     }
 
-    /** Kumpulan nomor kotak yang sudah punya hukuman. */
-    fun filledSquares(): Set<Int> =
-        (1..GameEngine.BOARD_SIZE).filter { get(it).isNotEmpty() }.toSet()
+    /** Nomor kotak yang sudah diisi hukuman. */
+    fun filledCells(): Set<Int> =
+        (1..100).filter { !BoardConfig.isLocked(it) && get(it).isNotBlank() }.toSet()
 
     fun clearAll() {
         prefs.edit().clear().apply()
     }
 
-    /** Mengisi kotak yang masih kosong dengan hukuman contoh. Kotak yang sudah diisi tidak diubah. */
+    /** Isi contoh hukuman ke kotak kosong (tidak menimpa yang sudah ada). */
     fun fillSamples() {
-        val samples = appContext.resources.getStringArray(R.array.sample_punishments)
-        if (samples.isEmpty()) return
+        val samples = listOf(
+            "Push-up 5 kali", "Nyanyikan satu lagu", "Tirukan suara hewan", "Joget 10 detik",
+            "Minum segelas air", "Ceritakan satu rahasia kecil", "Bicara dengan logat daerah sampai giliran berikutnya",
+            "Puji pemain di sebelah kananmu", "Tahan tawa selama 15 detik", "Sebutkan 5 nama buah dalam 5 detik",
+            "Berdiri dengan satu kaki selama 20 detik", "Peragakan gaya model catwalk", "Tirukan gaya bicara presenter berita",
+            "Ceritakan pengalaman paling memalukan", "Lompat di tempat 10 kali", "Bicara tanpa menyebut kata 'aku' sampai giliran berikutnya"
+        )
+        val rng = java.util.Random()
+        val empty = (1..100).filter { !BoardConfig.isLocked(it) && get(it).isBlank() }.shuffled(rng)
         val editor = prefs.edit()
-        for (square in 1..GameEngine.BOARD_SIZE) {
-            if (get(square).isEmpty()) {
-                editor.putString(key(square), samples[(square - 1) % samples.size])
-            }
-        }
+        empty.take(30).forEach { editor.putString("c$it", samples[rng.nextInt(samples.size)]) }
         editor.apply()
     }
 
-    private fun key(square: Int) = "square_$square"
-
-    private companion object {
-        const val PREFS_NAME = "punishments"
+    companion object {
+        /** Dialog untuk mengubah hukuman satu kotak. */
+        fun showEditDialog(ctx: Context, store: PunishmentStore, cell: Int, onSaved: () -> Unit) {
+            if (BoardConfig.isLocked(cell)) return
+            val input = EditText(ctx).apply {
+                setText(store.get(cell))
+                hint = "Tulis hukuman untuk kotak ini..."
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                minLines = 2
+                setSelection(text.length)
+            }
+            val pad = ctx.dp(20)
+            val box = FrameLayout(ctx).apply {
+                setPadding(pad, ctx.dp(8), pad, 0)
+                addView(input)
+            }
+            AlertDialog.Builder(ctx)
+                .setTitle("Hukuman kotak $cell")
+                .setView(box)
+                .setPositiveButton("Simpan") { _, _ ->
+                    store.set(cell, input.text.toString())
+                    onSaved()
+                }
+                .setNeutralButton("Kosongkan") { _, _ ->
+                    store.set(cell, "")
+                    onSaved()
+                }
+                .setNegativeButton("Batal", null)
+                .show()
+        }
     }
 }

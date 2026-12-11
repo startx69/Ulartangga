@@ -6,366 +6,421 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
-import android.util.AttributeSet
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
-import android.view.animation.LinearInterpolator
 import kotlin.math.PI
-import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * Papan 10x10 yang digambar dengan Canvas: kotak bernomor, tangga, ular, dan pion
- * yang bisa dianimasikan. Di bawah papan ada area kecil "MULAI" untuk pion yang belum masuk.
+ * Papan 10x10 + area start di bawahnya. Semua digambar dengan Canvas:
+ * kotak, ular, tangga, dan bidak berbentuk pion (bukan sekadar titik).
  */
-class BoardView @JvmOverloads constructor(
-    context: Context,
-    attrs: AttributeSet? = null,
-    defStyleAttr: Int = 0,
-) : View(context, attrs, defStyleAttr) {
+class BoardView(context: Context) : View(context) {
 
-    /** Pemain yang sedang giliran (pionnya digambar sedikit lebih besar). */
-    var activePlayer: Int = 0
-        set(value) {
-            field = value
-            invalidate()
-        }
-
-    /** Kotak yang punya hukuman; diberi titik merah kecil. */
-    var punishmentSquares: Set<Int> = emptySet()
-        set(value) {
-            field = value
-            invalidate()
-        }
-
-    private var playerCount = 2
-    private val shownPos = IntArray(MAX_PLAYERS)
-    private val pawnPoint = Array(MAX_PLAYERS) { PointF() }
-    private var cell = 0f
-    private var band = 0f
-    private var animator: Animator? = null
-
-    private val tmpA = PointF()
-    private val tmpB = PointF()
-    private val path = Path()
-    private val dp = resources.displayMetrics.density
-    private val startLabel = context.getString(R.string.start_label)
-
-    private fun fill(hex: String) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor(hex)
+    companion object {
+        val PLAYER_COLORS = intArrayOf(
+            Color.parseColor("#E53935"), // merah
+            Color.parseColor("#1E88E5"), // biru
+            Color.parseColor("#43A047"), // hijau
+            Color.parseColor("#FB8C00")  // oranye
+        )
+        private val SNAKE_COLORS = arrayOf(
+            intArrayOf(Color.parseColor("#2E7D32"), Color.parseColor("#81C784")),
+            intArrayOf(Color.parseColor("#6A1B9A"), Color.parseColor("#CE93D8")),
+            intArrayOf(Color.parseColor("#C62828"), Color.parseColor("#EF9A9A")),
+            intArrayOf(Color.parseColor("#00838F"), Color.parseColor("#80DEEA"))
+        )
+        private const val STRIP = 1.15f // tinggi area start, dalam satuan kotak
     }
 
-    private fun stroke(hex: String) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    /** Posisi tiap pemain: 0 = belum mulai (di area start), 1..100 = nomor kotak. */
+    var positions: IntArray = IntArray(2)
+        private set
+
+    var playerCount: Int = 2
+        private set
+
+    /** Kotak yang punya teks hukuman (untuk menampilkan penanda "!"). */
+    var punishmentCells: Set<Int> = emptySet()
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    var onCellTap: ((Int) -> Unit)? = null
+    var onCellLongPress: ((Int) -> Unit)? = null
+
+    private var cs = 0f // ukuran satu kotak
+    private var animPlayer = -1
+    private var animX = 0f
+    private var animY = 0f
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        color = Color.parseColor(hex)
+    }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
     }
 
-    private val lightCell = fill("#FFF3C4")
-    private val darkCell = fill("#FFE08A")
-    private val finishCell = fill("#A5D6A7")
-    private val startBand = fill("#E8F5E9")
-    private val gridPaint = stroke("#D7B96B").apply { strokeWidth = dp }
-    private val numberPaint = fill("#8D6E63").apply { typeface = Typeface.DEFAULT_BOLD }
-    private val startPaint = fill("#66BB6A").apply { typeface = Typeface.DEFAULT_BOLD }
-    private val dotPaint = fill("#D32F2F")
-
-    private val ladderRail = stroke("#8D5524")
-    private val ladderRung = stroke("#A9703A")
-
-    private val snakeOutline = stroke("#37474F")
-    private val snakeBody = stroke("#43A047")
-    private val headOutline = fill("#37474F")
-    private val headFill = fill("#43A047")
-    private val eyeWhite = fill("#FFFFFF")
-    private val eyeBlack = fill("#101010")
-    private val tongue = stroke("#E53935")
-
-    private val pawnShadow = fill("#40000000")
-    private val pawnFill = fill("#E53935")
-    private val pawnStroke = stroke("#FFFFFF").apply { strokeWidth = 2f * dp }
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = MeasureSpec.getSize(heightMeasureSpec)
-        var side = w.toFloat()
-        if (MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
-            side = min(side, h / HEIGHT_FACTOR)
-        }
-        val sideInt = side.toInt()
-        setMeasuredDimension(sideInt, (sideInt * HEIGHT_FACTOR).toInt())
-    }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        cell = w / 10f
-        band = h - w.toFloat()
-        numberPaint.textSize = cell * 0.22f
-        startPaint.textSize = cell * 0.26f
-        ladderRail.strokeWidth = cell * 0.07f
-        ladderRung.strokeWidth = cell * 0.05f
-        snakeOutline.strokeWidth = cell * 0.2f
-        snakeBody.strokeWidth = cell * 0.13f
-        tongue.strokeWidth = cell * 0.03f
-        if (animator == null) syncPawns()
-    }
-
-    fun setPlayerCount(count: Int) {
-        playerCount = count.coerceIn(2, MAX_PLAYERS)
-        reset()
-    }
-
-    /** Mengembalikan semua pion ke area MULAI. */
-    fun reset() {
-        cancelAnimation()
-        shownPos.fill(0)
-        syncPawns()
+    fun setPlayers(count: Int) {
+        playerCount = count.coerceIn(2, 4)
+        positions = IntArray(playerCount)
         invalidate()
     }
 
-    /**
-     * Menjalankan pion sesuai [result]: berjalan kotak demi kotak, lalu meluncur jika
-     * mendarat di ular/tangga. [onEnd] dipanggil setelah semua animasi selesai.
-     */
-    fun animateMove(result: MoveResult, onEnd: () -> Unit) {
-        cancelAnimation()
-        if (result.path.isEmpty()) {
-            onEnd()
-            return
+    // ------------------------------------------------------------------ ukuran
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        cs = width / 10f
+        setMeasuredDimension(width, (cs * (10 + STRIP)).roundToInt())
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        cs = w / 10f
+    }
+
+    // ------------------------------------------------------------------ koordinat
+
+    private fun cellCenter(n: Int): PointF {
+        val idx = n - 1
+        val row = idx / 10
+        val c = idx % 10
+        val col = if (row % 2 == 0) c else 9 - c
+        return PointF(col * cs + cs / 2f, (9 - row) * cs + cs / 2f)
+    }
+
+    private fun startCenter(player: Int): PointF =
+        PointF(width * (player + 0.5f) / playerCount, 10 * cs + cs * STRIP / 2f + cs * 0.1f)
+
+    private fun sharingCount(cell: Int): Int = (0 until playerCount).count { positions[it] == cell }
+
+    private fun pawnPoint(player: Int, cell: Int): PointF {
+        if (cell == 0) return startCenter(player)
+        val c = cellCenter(cell)
+        val sharing = (0 until playerCount).filter { positions[it] == cell }
+        if (sharing.size > 1) {
+            val slot = max(0, sharing.indexOf(player))
+            c.x += ((slot % 2) - 0.5f) * cs * 0.42f
+            c.y += ((slot / 2) - 0.25f) * cs * 0.22f
+        }
+        return c
+    }
+
+    private fun cellAt(x: Float, y: Float): Int? {
+        if (cs <= 0f || y >= 10 * cs || y < 0f) return null
+        val col = (x / cs).toInt().coerceIn(0, 9)
+        val rowTop = (y / cs).toInt().coerceIn(0, 9)
+        val rowBottom = 9 - rowTop
+        return rowBottom * 10 + (if (rowBottom % 2 == 0) col + 1 else 10 - col)
+    }
+
+    // ------------------------------------------------------------------ sentuhan
+
+    private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent): Boolean = true
+
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            cellAt(e.x, e.y)?.let { onCellTap?.invoke(it) }
+            return true
         }
 
-        val player = result.player
-        val points = ArrayList<PointF>()
-        points.add(centerOf(result.from, PointF()))
-        for (square in result.path) points.add(centerOf(square, PointF()))
-        val lastIndex = points.size - 1
+        override fun onLongPress(e: MotionEvent) {
+            cellAt(e.x, e.y)?.let { onCellLongPress?.invoke(it) }
+        }
+    })
 
-        val walk = ValueAnimator.ofFloat(0f, lastIndex.toFloat()).apply {
-            duration = lastIndex * STEP_MS
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                val v = it.animatedValue as Float
-                val i = min(v.toInt(), lastIndex - 1)
-                val f = v - i
-                val a = points[i]
-                val b = points[i + 1]
-                pawnPoint[player].set(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+    override fun onTouchEvent(event: MotionEvent): Boolean = detector.onTouchEvent(event)
+
+    // ------------------------------------------------------------------ animasi
+
+    /**
+     * Gerakkan bidak melewati [cells] satu per satu. [hop] = true untuk lompatan kecil
+     * antar kotak, false untuk meluncur (tangga / ular).
+     */
+    fun animateMove(player: Int, cells: List<Int>, stepMs: Long, hop: Boolean, onEnd: () -> Unit) {
+        var i = 0
+        fun step() {
+            if (i >= cells.size) {
+                animPlayer = -1
+                invalidate()
+                onEnd()
+                return
+            }
+            val target = cells[i]
+            val from = pawnPoint(player, positions[player])
+            val to = cellCenter(target)
+            val animator = ValueAnimator.ofFloat(0f, 1f)
+            animator.duration = stepMs
+            animator.interpolator = AccelerateDecelerateInterpolator()
+            animator.addUpdateListener {
+                val t = it.animatedValue as Float
+                animPlayer = player
+                animX = from.x + (to.x - from.x) * t
+                animY = from.y + (to.y - from.y) * t -
+                    (if (hop) sin(t * PI.toFloat()) * cs * 0.3f else 0f)
                 invalidate()
             }
-        }
-
-        start(walk) {
-            shownPos[player] = result.path.last()
-            val jump = result.jump
-            if (jump == null) {
-                animator = null
-                onEnd()
-            } else {
-                val from = PointF(points[lastIndex].x, points[lastIndex].y)
-                val to = centerOf(jump.to, PointF())
-                val slide = ValueAnimator.ofFloat(0f, 1f).apply {
-                    startDelay = JUMP_DELAY_MS
-                    duration = JUMP_MS
-                    interpolator = AccelerateDecelerateInterpolator()
-                    addUpdateListener {
-                        val f = it.animatedValue as Float
-                        pawnPoint[player].set(from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f)
-                        invalidate()
-                    }
+            animator.addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    positions[player] = target
+                    animPlayer = -1
+                    i++
+                    step()
                 }
-                start(slide) {
-                    shownPos[player] = jump.to
-                    animator = null
-                    onEnd()
-                }
-            }
+            })
+            animator.start()
         }
+        step()
     }
 
-    private fun start(anim: ValueAnimator, onEnd: () -> Unit) {
-        anim.addListener(object : AnimatorListenerAdapter() {
-            override fun onAnimationEnd(animation: Animator) {
-                onEnd()
-            }
-        })
-        animator = anim
-        anim.start()
-    }
-
-    private fun cancelAnimation() {
-        animator?.let {
-            it.removeAllListeners()
-            it.cancel()
-        }
-        animator = null
-    }
-
-    override fun onDetachedFromWindow() {
-        cancelAnimation()
-        super.onDetachedFromWindow()
-    }
-
-    private fun syncPawns() {
-        for (i in 0 until MAX_PLAYERS) centerOf(shownPos[i], pawnPoint[i])
-    }
-
-    /** Titik tengah [square] (0 = area MULAI) disimpan ke [out]. */
-    private fun centerOf(square: Int, out: PointF): PointF {
-        if (square <= 0) {
-            out.set(cell * 0.5f, cell * 10f + band / 2f)
-            return out
-        }
-        val idx = square - 1
-        val row = idx / 10
-        var col = idx % 10
-        if (row % 2 == 1) col = 9 - col
-        out.set(col * cell + cell / 2f, (9 - row) * cell + cell / 2f)
-        return out
-    }
+    // ------------------------------------------------------------------ gambar
 
     override fun onDraw(canvas: Canvas) {
-        if (cell <= 0f) return
-        drawSquares(canvas)
-        drawStartBand(canvas)
-        for ((foot, top) in GameEngine.LADDERS) drawLadder(canvas, foot, top)
-        GameEngine.SNAKES.entries.forEachIndexed { index, entry ->
-            drawSnake(canvas, entry.key, entry.value, index)
-        }
+        if (cs <= 0f) cs = width / 10f
+        drawFrame(canvas)
+        drawCells(canvas)
+        drawLadders(canvas)
+        drawSnakes(canvas)
         drawPawns(canvas)
     }
 
-    private fun drawSquares(canvas: Canvas) {
-        for (n in 1..GameEngine.BOARD_SIZE) {
-            val c = centerOf(n, tmpA)
-            val left = c.x - cell / 2f
-            val top = c.y - cell / 2f
+    private fun drawFrame(canvas: Canvas) {
+        // area start (di bawah papan)
+        fill.shader = null
+        fill.color = Color.parseColor("#FFF8E1")
+        val tray = RectF(cs * 0.1f, 10 * cs + cs * 0.12f, width - cs * 0.1f, height - cs * 0.04f)
+        canvas.drawRoundRect(tray, cs * 0.3f, cs * 0.3f, fill)
+        text.color = Color.parseColor("#8D6E63")
+        text.textSize = cs * 0.2f
+        canvas.drawText("AREA START  -  butuh dadu 6 untuk keluar", width / 2f, 10 * cs + cs * 0.38f, text)
+    }
+
+    private fun drawCells(canvas: Canvas) {
+        val gridStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.parseColor("#BCAAA4")
+            strokeWidth = max(1f, cs * 0.02f)
+        }
+        for (n in 1..100) {
+            val c = cellCenter(n)
+            val rect = RectF(c.x - cs / 2, c.y - cs / 2, c.x + cs / 2, c.y + cs / 2)
             val idx = n - 1
             val row = idx / 10
-            var col = idx % 10
-            if (row % 2 == 1) col = 9 - col
-            val paint = when {
-                n == GameEngine.BOARD_SIZE -> finishCell
-                (row + col) % 2 == 0 -> lightCell
-                else -> darkCell
+            val colInRow = idx % 10
+            val col = if (row % 2 == 0) colInRow else 9 - colInRow
+            fill.color = when {
+                n == 100 -> Color.parseColor("#FFD54F")
+                BoardConfig.isLadderCell(n) -> Color.parseColor("#C8E6C9")
+                BoardConfig.isSnakeCell(n) -> Color.parseColor("#FFCDD2")
+                (row + col) % 2 == 0 -> Color.parseColor("#FFF3E0")
+                else -> Color.parseColor("#FFE0B2")
             }
-            canvas.drawRect(left, top, left + cell, top + cell, paint)
-            canvas.drawRect(left, top, left + cell, top + cell, gridPaint)
-            canvas.drawText(n.toString(), left + cell * 0.07f, top + cell * 0.27f, numberPaint)
-            if (n in punishmentSquares) {
-                canvas.drawCircle(left + cell * 0.86f, top + cell * 0.16f, cell * 0.07f, dotPaint)
+            canvas.drawRect(rect, fill)
+            canvas.drawRect(rect, gridStroke)
+
+            text.color = Color.parseColor("#5D4037")
+            text.textSize = cs * 0.26f
+            text.textAlign = Paint.Align.LEFT
+            canvas.drawText(n.toString(), rect.left + cs * 0.07f, rect.top + cs * 0.3f, text)
+            text.textAlign = Paint.Align.CENTER
+
+            if (n == 100) {
+                text.textSize = cs * 0.2f
+                canvas.drawText("FINISH", c.x, c.y + cs * 0.3f, text)
+            }
+
+            if (n in punishmentCells) {
+                fill.color = Color.parseColor("#E65100")
+                canvas.drawCircle(rect.right - cs * 0.17f, rect.bottom - cs * 0.17f, cs * 0.13f, fill)
+                text.color = Color.WHITE
+                text.textSize = cs * 0.2f
+                canvas.drawText("!", rect.right - cs * 0.17f, rect.bottom - cs * 0.1f, text)
             }
         }
     }
 
-    private fun drawStartBand(canvas: Canvas) {
-        val top = cell * 10f
-        canvas.drawRect(0f, top, width.toFloat(), height.toFloat(), startBand)
-        canvas.drawText(startLabel, cell * 1.15f, top + band * 0.62f, startPaint)
-    }
+    private fun drawLadders(canvas: Canvas) {
+        for ((a, b) in BoardConfig.ladders) {
+            val pa = cellCenter(a)
+            val pb = cellCenter(b)
+            val dx = pb.x - pa.x
+            val dy = pb.y - pa.y
+            val len = sqrt(dx * dx + dy * dy)
+            val ux = dx / len
+            val uy = dy / len
+            val px = -uy
+            val py = ux
+            val off = cs * 0.15f
 
-    private fun drawLadder(canvas: Canvas, foot: Int, top: Int) {
-        val a = centerOf(foot, tmpA)
-        val b = centerOf(top, tmpB)
-        val dx = b.x - a.x
-        val dy = b.y - a.y
-        val len = hypot(dx, dy)
-        if (len == 0f) return
-        val px = -dy / len * cell * 0.13f
-        val py = dx / len * cell * 0.13f
+            stroke.shader = null
+            stroke.color = Color.parseColor("#8D5A2B")
+            stroke.strokeWidth = cs * 0.075f
+            canvas.drawLine(pa.x + px * off, pa.y + py * off, pb.x + px * off, pb.y + py * off, stroke)
+            canvas.drawLine(pa.x - px * off, pa.y - py * off, pb.x - px * off, pb.y - py * off, stroke)
 
-        canvas.drawLine(a.x + px, a.y + py, b.x + px, b.y + py, ladderRail)
-        canvas.drawLine(a.x - px, a.y - py, b.x - px, b.y - py, ladderRail)
-
-        val steps = max(2, (len / (cell * 0.4f)).toInt())
-        for (i in 1 until steps) {
-            val t = i / steps.toFloat()
-            val cx = a.x + dx * t
-            val cy = a.y + dy * t
-            canvas.drawLine(cx + px, cy + py, cx - px, cy - py, ladderRung)
+            stroke.color = Color.parseColor("#B8844A")
+            stroke.strokeWidth = cs * 0.055f
+            val rungs = max(2, (len / (cs * 0.32f)).toInt())
+            for (k in 1 until rungs) {
+                val f = len * k / rungs
+                val cx = pa.x + ux * f
+                val cy = pa.y + uy * f
+                canvas.drawLine(cx + px * off, cy + py * off, cx - px * off, cy - py * off, stroke)
+            }
         }
     }
 
-    private fun drawSnake(canvas: Canvas, head: Int, tail: Int, index: Int) {
-        val h = centerOf(head, tmpA)
-        val t = centerOf(tail, tmpB)
-        val dx = t.x - h.x
-        val dy = t.y - h.y
-        val len = hypot(dx, dy)
-        if (len == 0f) return
-        val ux = dx / len
-        val uy = dy / len
-        val nx = -uy
-        val ny = ux
+    private fun drawSnakes(canvas: Canvas) {
+        var index = 0
+        for ((head, tail) in BoardConfig.snakes) {
+            val colors = SNAKE_COLORS[index % SNAKE_COLORS.size]
+            index++
+            val ph = cellCenter(head)
+            val pt = cellCenter(tail)
+            val dx = pt.x - ph.x
+            val dy = pt.y - ph.y
+            val len = sqrt(dx * dx + dy * dy)
+            val ux = dx / len
+            val uy = dy / len
+            val px = -uy
+            val py = ux
+            val waves = max(2, (len / (cs * 1.8f)).roundToInt())
+            val amp = cs * 0.33f
+            val samples = 56
 
-        val waves = max(1, (len / (cell * 2.5f)).roundToInt())
-        val segments = 48
-        path.reset()
-        for (i in 0..segments) {
-            val f = i / segments.toFloat()
-            val amplitude = cell * 0.3f * sin(PI * f).toFloat()
-            val offset = amplitude * sin(2.0 * PI * waves * f).toFloat()
-            val x = h.x + dx * f + nx * offset
-            val y = h.y + dy * f + ny * offset
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
+            val xs = FloatArray(samples + 1)
+            val ys = FloatArray(samples + 1)
+            for (j in 0..samples) {
+                val t = j / samples.toFloat()
+                val lateral = sin(t * PI.toFloat() * waves) * amp
+                xs[j] = ph.x + dx * t + px * lateral
+                ys[j] = ph.y + dy * t + py * lateral
+            }
 
-        val color = SNAKE_COLORS[index % SNAKE_COLORS.size]
-        snakeBody.color = color
-        headFill.color = color
-        canvas.drawPath(path, snakeOutline)
-        canvas.drawPath(path, snakeBody)
+            // badan (dari ekor ke kepala supaya kepala di atas)
+            for (j in samples downTo 0) {
+                val t = j / samples.toFloat()
+                val r = cs * (0.17f - 0.12f * t)
+                fill.color = if ((j / 4) % 2 == 0) colors[0] else colors[1]
+                canvas.drawCircle(xs[j], ys[j], r, fill)
+            }
 
-        // Kepala: menghadap menjauhi badan (dari ekor ke kepala).
-        val hr = cell * 0.17f
-        val fx = -ux
-        val fy = -uy
-        canvas.drawLine(h.x + fx * hr, h.y + fy * hr, h.x + fx * hr * 1.9f, h.y + fy * hr * 1.9f, tongue)
-        canvas.drawCircle(h.x, h.y, hr + dp, headOutline)
-        canvas.drawCircle(h.x, h.y, hr, headFill)
-        for (side in intArrayOf(-1, 1)) {
-            val ex = h.x + fx * hr * 0.35f + nx * hr * 0.5f * side
-            val ey = h.y + fy * hr * 0.35f + ny * hr * 0.5f * side
-            canvas.drawCircle(ex, ey, hr * 0.3f, eyeWhite)
-            canvas.drawCircle(ex, ey, hr * 0.15f, eyeBlack)
+            // kepala
+            val hx = xs[0]
+            val hy = ys[0]
+            var fx = xs[0] - xs[2]
+            var fy = ys[0] - ys[2]
+            val fl = sqrt(fx * fx + fy * fy).let { if (it == 0f) 1f else it }
+            fx /= fl
+            fy /= fl
+            val fpx = -fy
+            val fpy = fx
+
+            fill.color = colors[0]
+            canvas.drawCircle(hx + fx * cs * 0.03f, hy + fy * cs * 0.03f, cs * 0.21f, fill)
+
+            // lidah
+            stroke.color = Color.parseColor("#D50000")
+            stroke.strokeWidth = cs * 0.03f
+            val tx = hx + fx * cs * 0.2f
+            val ty = hy + fy * cs * 0.2f
+            val ex = hx + fx * cs * 0.33f
+            val ey = hy + fy * cs * 0.33f
+            canvas.drawLine(tx, ty, ex, ey, stroke)
+            canvas.drawLine(ex, ey, ex + fx * cs * 0.05f + fpx * cs * 0.05f, ey + fy * cs * 0.05f + fpy * cs * 0.05f, stroke)
+            canvas.drawLine(ex, ey, ex + fx * cs * 0.05f - fpx * cs * 0.05f, ey + fy * cs * 0.05f - fpy * cs * 0.05f, stroke)
+
+            // mata
+            for (side in intArrayOf(-1, 1)) {
+                val ex1 = hx + fx * cs * 0.07f + fpx * cs * 0.09f * side
+                val ey1 = hy + fy * cs * 0.07f + fpy * cs * 0.09f * side
+                fill.color = Color.WHITE
+                canvas.drawCircle(ex1, ey1, cs * 0.06f, fill)
+                fill.color = Color.BLACK
+                canvas.drawCircle(ex1 + fx * cs * 0.015f, ey1 + fy * cs * 0.015f, cs * 0.03f, fill)
+            }
         }
     }
 
     private fun drawPawns(canvas: Canvas) {
-        // Pion pemain aktif digambar paling akhir supaya selalu terlihat di atas.
-        val order = (0 until playerCount).sortedBy { if (it == activePlayer) 1 else 0 }
-        for (i in order) {
-            val p = pawnPoint[i]
-            val cx = p.x + (i % 2 - 0.5f) * cell * 0.3f
-            val cy = p.y + (i / 2 - 0.5f) * cell * 0.3f
-            val r = cell * (if (i == activePlayer) 0.17f else 0.14f)
-            canvas.drawCircle(cx, cy + dp, r, pawnShadow)
-            pawnFill.color = PlayerStyle.COLORS[i]
-            canvas.drawCircle(cx, cy, r, pawnFill)
-            canvas.drawCircle(cx, cy, r, pawnStroke)
+        for (p in 0 until playerCount) {
+            if (p == animPlayer) continue
+            val pt = pawnPoint(p, positions[p])
+            val size = if (positions[p] != 0 && sharingCount(positions[p]) > 1) cs * 0.62f else cs * 0.82f
+            drawPawn(canvas, pt.x, pt.y, size, PLAYER_COLORS[p], p + 1)
+        }
+        if (animPlayer in 0 until playerCount) {
+            drawPawn(canvas, animX, animY, cs * 0.82f, PLAYER_COLORS[animPlayer], animPlayer + 1)
         }
     }
 
-    private companion object {
-        const val MAX_PLAYERS = 4
-        const val HEIGHT_FACTOR = 1.075f
-        const val STEP_MS = 230L
-        const val JUMP_DELAY_MS = 250L
-        const val JUMP_MS = 650L
+    /** Bidak berbentuk pion: bayangan, badan meruncing, kepala bulat berkilau, nomor pemain. */
+    private fun drawPawn(canvas: Canvas, cx: Float, cy: Float, size: Float, color: Int, number: Int) {
+        val r = size / 2f
+        val dark = darken(color)
+        val light = lighten(color)
 
-        val SNAKE_COLORS = intArrayOf(
-            Color.parseColor("#43A047"),
-            Color.parseColor("#8E24AA"),
-            Color.parseColor("#00897B"),
-            Color.parseColor("#F4511E"),
+        // bayangan
+        fill.shader = null
+        fill.color = Color.argb(70, 0, 0, 0)
+        canvas.drawOval(RectF(cx - r * 0.95f, cy + r * 0.72f, cx + r * 0.95f, cy + r * 1.08f), fill)
+
+        // badan
+        val body = Path().apply {
+            moveTo(cx - r * 0.85f, cy + r * 0.88f)
+            quadTo(cx - r * 0.55f, cy - r * 0.05f, cx - r * 0.25f, cy - r * 0.2f)
+            lineTo(cx + r * 0.25f, cy - r * 0.2f)
+            quadTo(cx + r * 0.55f, cy - r * 0.05f, cx + r * 0.85f, cy + r * 0.88f)
+            close()
+        }
+        fill.shader = LinearGradient(cx - r, cy, cx + r, cy, light, dark, Shader.TileMode.CLAMP)
+        canvas.drawPath(body, fill)
+        stroke.shader = null
+        stroke.color = dark
+        stroke.strokeWidth = max(1.5f, r * 0.08f)
+        canvas.drawPath(body, stroke)
+
+        // kepala
+        val hy = cy - r * 0.55f
+        fill.shader = RadialGradient(
+            cx - r * 0.15f, hy - r * 0.15f, r * 0.6f, light, color, Shader.TileMode.CLAMP
         )
+        canvas.drawCircle(cx, hy, r * 0.46f, fill)
+        canvas.drawCircle(cx, hy, r * 0.46f, stroke)
+        fill.shader = null
+        fill.color = Color.argb(170, 255, 255, 255)
+        canvas.drawCircle(cx - r * 0.16f, hy - r * 0.16f, r * 0.12f, fill)
+
+        // nomor pemain di badan
+        text.color = Color.WHITE
+        text.textSize = r * 0.62f
+        canvas.drawText(number.toString(), cx, cy + r * 0.58f, text)
     }
+
+    private fun darken(c: Int): Int = Color.rgb(
+        (Color.red(c) * 0.65f).toInt(), (Color.green(c) * 0.65f).toInt(), (Color.blue(c) * 0.65f).toInt()
+    )
+
+    private fun lighten(c: Int): Int = Color.rgb(
+        (Color.red(c) + (255 - Color.red(c)) * 0.45f).toInt(),
+        (Color.green(c) + (255 - Color.green(c)) * 0.45f).toInt(),
+        (Color.blue(c) + (255 - Color.blue(c)) * 0.45f).toInt()
+    )
 }

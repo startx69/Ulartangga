@@ -1,179 +1,285 @@
 package com.example.ulartangga
 
-import android.app.Dialog
-import android.content.res.ColorStateList
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.view.View
+import android.view.Gravity
+import android.view.ViewGroup
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import kotlin.random.Random
+import android.widget.Toast
 
-class GameActivity : AppCompatActivity() {
+class GameActivity : Activity() {
 
-    private lateinit var engine: GameEngine
     private lateinit var store: PunishmentStore
     private lateinit var board: BoardView
     private lateinit var dice: DiceView
     private lateinit var rollButton: Button
-    private lateinit var turnText: TextView
-    private lateinit var turnDot: View
-    private lateinit var messageText: TextView
+    private lateinit var status: TextView
+    private val chips = mutableListOf<TextView>()
+    private lateinit var names: List<String>
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var playerCount = 2
+    private var current = 0
     private var busy = false
-    private var activeDialog: Dialog? = null
+    private val rng = java.util.Random()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_game)
-        setupEdgeToEdge(findViewById(R.id.root))
-
-        playerCount = intent.getIntExtra(EXTRA_PLAYERS, 2)
-            .coerceIn(GameEngine.MIN_PLAYERS, GameEngine.MAX_PLAYERS)
         store = PunishmentStore(this)
+        names = intent.getStringArrayExtra("names")?.toList() ?: listOf("Pemain 1", "Pemain 2")
 
-        board = findViewById(R.id.board)
-        dice = findViewById(R.id.dice)
-        rollButton = findViewById(R.id.rollButton)
-        turnText = findViewById(R.id.turnText)
-        turnDot = findViewById(R.id.turnDot)
-        messageText = findViewById(R.id.messageText)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = appBackground()
+            setPadding(dp(8), dp(12), dp(8), dp(8))
+        }
 
-        board.setPlayerCount(playerCount)
-        rollButton.setOnClickListener { onRollClicked() }
-        findViewById<View>(R.id.restartButton).setOnClickListener { confirmRestart() }
-
-        startNewGame()
-    }
-
-    override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
-        activeDialog?.dismiss()
-        super.onDestroy()
-    }
-
-    private fun playerName(index: Int) = getString(R.string.player_name, index + 1)
-
-    private fun startNewGame() {
-        handler.removeCallbacksAndMessages(null)
-        engine = GameEngine(playerCount)
-        busy = false
-        board.reset()
-        board.punishmentSquares = store.filledSquares()
-        dice.value = 1
-        rollButton.isEnabled = true
-        updateTurn()
-        messageText.text = getString(R.string.msg_start, playerName(engine.currentPlayer))
-    }
-
-    private fun updateTurn() {
-        val player = engine.currentPlayer
-        val color = PlayerStyle.COLORS[player]
-        turnText.text = getString(R.string.turn_format, playerName(player))
-        turnDot.backgroundTintList = ColorStateList.valueOf(color)
-        dice.accent = color
-        board.activePlayer = player
-    }
-
-    private fun onRollClicked() {
-        if (busy || engine.isFinished) return
-        busy = true
-        rollButton.isEnabled = false
-
-        val finalValue = engine.rollDice()
-        var ticks = 0
-        val tick = object : Runnable {
-            override fun run() {
-                if (ticks < DICE_TICKS) {
-                    dice.value = Random.nextInt(1, 7)
-                    ticks++
-                    handler.postDelayed(this, DICE_TICK_MS)
-                } else {
-                    dice.value = finalValue
-                    onDiceSettled(finalValue)
+        // baris pemain
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (i in names.indices) {
+            val chip = TextView(this).apply {
+                gravity = Gravity.CENTER
+                textSize = 12f
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+            }
+            chips.add(chip)
+            chipRow.addView(
+                chip,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
                 }
+            )
+        }
+        root.addView(chipRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // papan
+        board = BoardView(this).apply {
+            setPlayers(names.size)
+            punishmentCells = store.filledCells()
+            onCellTap = { cell -> showCellInfo(cell) }
+            onCellLongPress = { cell -> editCell(cell) }
+        }
+        root.addView(
+            board,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(8) }
+        )
+
+        // dadu + tombol kocok
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        dice = DiceView(this)
+        controls.addView(dice, LinearLayout.LayoutParams(dp(76), dp(76)))
+        rollButton = styledButton("KOCOK DADU", Color.parseColor("#2E7D32")).apply {
+            textSize = 18f
+            setOnClickListener { onRoll() }
+        }
+        controls.addView(
+            rollButton,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(12) }
+        )
+        root.addView(
+            controls,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(6) }
+        )
+
+        status = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            minLines = 2
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        root.addView(status, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // tombol bawah
+        val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val editBtn = styledButton("Edit hukuman", Color.parseColor("#F57C00")).apply {
+            textSize = 14f
+            setOnClickListener {
+                startActivity(Intent(this@GameActivity, PunishmentEditorActivity::class.java))
             }
         }
-        handler.post(tick)
+        val menuBtn = styledButton("Menu", Color.parseColor("#546E7A")).apply {
+            textSize = 14f
+            setOnClickListener { confirmExit() }
+        }
+        val lp = { LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, dp(4), 0) } }
+        bottom.addView(editBtn, lp())
+        bottom.addView(menuBtn, lp())
+        root.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        setContentView(root)
+        say("Giliran ${names[0]}: dapatkan angka 6 untuk memulai!")
+        refreshChips()
     }
 
-    private fun onDiceSettled(roll: Int) {
-        val result = engine.applyRoll(roll)
-        board.animateMove(result) { onMoveFinished(result) }
+    override fun onResume() {
+        super.onResume()
+        // hukuman bisa diubah dari layar editor
+        board.punishmentCells = store.filledCells()
     }
 
-    private fun onMoveFinished(result: MoveResult) {
-        messageText.text = describe(result)
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        confirmExit()
+    }
 
-        if (engine.isFinished) {
-            busy = false
-            showWinner(result.player)
+    // ------------------------------------------------------------------ alur giliran
+
+    private fun onRoll() {
+        if (busy) return
+        busy = true
+        rollButton.isEnabled = false
+        val result = rng.nextInt(6) + 1
+        dice.roll(result) { afterRoll(result) }
+    }
+
+    private fun afterRoll(v: Int) {
+        val p = current
+        val pos = board.positions[p]
+
+        if (pos == 0) {
+            if (v == 6) {
+                say("${names[p]} dapat 6! Bidak keluar ke kotak 1.")
+                board.animateMove(p, listOf(1), 450, true) { arrived(p, v) }
+            } else {
+                say("${names[p]} dapat $v. Harus angka 6 dulu untuk mulai.")
+                endTurn(extra = false)
+            }
             return
         }
 
-        updateTurn()
+        val target = pos + v
+        if (target > 100) {
+            say("${names[p]} dapat $v, tapi harus pas di kotak 100. Tetap di kotak $pos.")
+            endTurn(extra = false)
+            return
+        }
 
-        // Hukuman berlaku di kotak tempat pion berhenti (setelah ular/tangga).
-        val punishment = if (result.overshoot) "" else store.get(result.to)
-        if (punishment.isEmpty()) {
-            busy = false
-            rollButton.isEnabled = true
+        say("${names[p]} dapat $v: kotak $pos ke $target.")
+        board.animateMove(p, (pos + 1..target).toList(), 230, true) { arrived(p, v) }
+    }
+
+    private fun arrived(p: Int, v: Int) {
+        val pos = board.positions[p]
+        if (pos == 100) {
+            win(p)
+            return
+        }
+        val dest = BoardConfig.jump(pos)
+        if (dest != pos) {
+            say(if (dest > pos) "Tangga! ${names[p]} naik ke kotak $dest." else "Ada ular! ${names[p]} turun ke kotak $dest.")
+            board.animateMove(p, listOf(dest), 900, false) { afterLanding(p, v) }
         } else {
-            showPunishment(result, punishment)
+            afterLanding(p, v)
+        }
+        refreshChips()
+    }
+
+    private fun afterLanding(p: Int, v: Int) {
+        refreshChips()
+        val pos = board.positions[p]
+        if (pos == 100) {
+            win(p)
+            return
+        }
+        val punishment = if (BoardConfig.isLocked(pos)) "" else store.get(pos)
+        if (punishment.isNotBlank()) {
+            AlertDialog.Builder(this)
+                .setTitle("Hukuman untuk ${names[p]}")
+                .setMessage("Kotak $pos:\n\n$punishment")
+                .setCancelable(false)
+                .setPositiveButton("Sudah dilakukan") { _, _ -> endTurn(extra = v == 6) }
+                .show()
+        } else {
+            endTurn(extra = v == 6)
         }
     }
 
-    private fun describe(result: MoveResult): String {
-        val name = playerName(result.player)
-        val jump = result.jump
-        val base = when {
-            result.overshoot -> getString(R.string.msg_overshoot, name, result.roll)
-            jump == null -> getString(R.string.msg_moved, name, result.roll, result.to)
-            jump.type == JumpType.LADDER -> getString(R.string.msg_ladder, name, result.roll, jump.to)
-            else -> getString(R.string.msg_snake, name, result.roll, jump.to)
-        }
-        return if (result.extraTurn) base + getString(R.string.msg_extra) else base
-    }
-
-    private fun showPunishment(result: MoveResult, text: String) {
-        activeDialog = MaterialAlertDialogBuilder(this)
-            .setTitle(getString(R.string.punishment_title, playerName(result.player), result.to))
-            .setMessage(text)
-            .setCancelable(false)
-            .setPositiveButton(R.string.punishment_done) { _, _ ->
-                busy = false
-                rollButton.isEnabled = true
+    private fun endTurn(extra: Boolean) {
+        if (extra) {
+            say("${status.text}\n${names[current]} dapat 6: main sekali lagi!")
+        } else {
+            current = (current + 1) % names.size
+            if (board.positions[current] == 0) {
+                say("${status.text}\nGiliran ${names[current]} (butuh angka 6).")
+            } else {
+                say("${status.text}\nGiliran ${names[current]}.")
             }
-            .show()
+        }
+        refreshChips()
+        busy = false
+        rollButton.isEnabled = true
     }
 
-    private fun showWinner(player: Int) {
-        activeDialog = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.win_title)
-            .setMessage(getString(R.string.win_message, playerName(player)))
+    private fun win(p: Int) {
+        refreshChips()
+        AlertDialog.Builder(this)
+            .setTitle("Selesai!")
+            .setMessage("${names[p]} sampai di kotak 100 dan menang!")
             .setCancelable(false)
-            .setPositiveButton(R.string.win_again) { _, _ -> startNewGame() }
-            .setNegativeButton(R.string.win_menu) { _, _ -> finish() }
+            .setPositiveButton("Main lagi") { _, _ -> recreate() }
+            .setNegativeButton("Menu") { _, _ -> finish() }
             .show()
     }
 
-    private fun confirmRestart() {
-        activeDialog = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.restart_title)
-            .setMessage(R.string.restart_message)
-            .setPositiveButton(R.string.restart_yes) { _, _ -> startNewGame() }
-            .setNegativeButton(R.string.restart_cancel, null)
-            .show()
+    // ------------------------------------------------------------------ UI bantu
+
+    private fun say(text: String) {
+        status.text = text
     }
 
-    companion object {
-        const val EXTRA_PLAYERS = "players"
-        private const val DICE_TICKS = 9
-        private const val DICE_TICK_MS = 70L
+    private fun refreshChips() {
+        for (i in names.indices) {
+            val pos = board.positions[i]
+            val where = if (pos == 0) "Start" else "Kotak $pos"
+            val isCurrent = i == current
+            chips[i].text = "${names[i]}\n$where"
+            chips[i].setTextColor(if (isCurrent) Color.WHITE else Color.parseColor("#37474F"))
+            chips[i].typeface = if (isCurrent) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            chips[i].background = roundBg(
+                if (isCurrent) BoardView.PLAYER_COLORS[i] else Color.parseColor("#ECEFF1"),
+                12,
+                BoardView.PLAYER_COLORS[i]
+            )
+        }
+    }
+
+    private fun showCellInfo(cell: Int) {
+        val msg = when {
+            BoardConfig.ladders.containsKey(cell) -> "Kotak $cell: tangga naik ke ${BoardConfig.ladders[cell]}"
+            BoardConfig.snakes.containsKey(cell) -> "Kotak $cell: kepala ular, turun ke ${BoardConfig.snakes[cell]}"
+            BoardConfig.isLocked(cell) -> "Kotak $cell: bagian ular/tangga (tidak ada hukuman)"
+            store.get(cell).isBlank() -> "Kotak $cell: belum ada hukuman (tahan lama untuk mengisi)"
+            else -> "Kotak $cell: ${store.get(cell)}"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun editCell(cell: Int) {
+        if (BoardConfig.isLocked(cell)) {
+            Toast.makeText(this, "Kotak $cell terhubung ke ular/tangga, tidak bisa diberi hukuman", Toast.LENGTH_SHORT).show()
+            return
+        }
+        PunishmentStore.showEditDialog(this, store, cell) {
+            board.punishmentCells = store.filledCells()
+        }
+    }
+
+    private fun confirmExit() {
+        AlertDialog.Builder(this)
+            .setTitle("Kembali ke menu?")
+            .setMessage("Permainan yang sedang berjalan akan berakhir.")
+            .setPositiveButton("Ya") { _, _ -> finish() }
+            .setNegativeButton("Lanjut main", null)
+            .show()
     }
 }
