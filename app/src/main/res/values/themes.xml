@@ -1,10 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.UlarTangga" parent="Theme.Material3.Light.NoActionBar">
-        <item name="colorPrimary">@color/primary</item>
-        <item name="colorOnPrimary">@color/on_primary</item>
-        <item name="android:windowBackground">@color/surface</item>
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">@android:color/transparent</item>
+    <style name="Theme.UlarTangga" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#283593</item>
+        <item name="android:navigationBarColor">#6A1B9A</item>
     </style>
 </resources>
